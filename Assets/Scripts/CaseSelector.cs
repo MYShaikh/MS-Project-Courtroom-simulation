@@ -76,6 +76,13 @@ public class CaseSelector : MonoBehaviour
         _sim = FindFirstObjectByType<XRDeviceSimulator>();
         if (_sim != null) _sim.toggleCursorLockAction = null;
 
+        // With a real headset (SteamVR, Quest Link...) the simulator's fake controllers would fight the real ones: switch it off.
+        if (_sim != null && XRButtons.InVR)
+        {
+            _sim.gameObject.SetActive(false);
+            Debug.Log("[CaseSelector] A real VR headset is active: the XR Device Simulator was switched off.");
+        }
+
         _judge = FindFirstObjectByType<JudgeDirector>();
         _prosecutor = FindProsecutor();
         Debug.Log("[CaseSelector] Susan (defense): " + (_prosecutor != null ? _prosecutor.name : "not found") +
@@ -117,9 +124,14 @@ public class CaseSelector : MonoBehaviour
             _briefBody.text = CurrentCase.ProsecutionBrief +
                 "\n\nHOW THE TRIAL WORKS: there are no live witnesses. State what each witness would say, then say the State rests. " +
                 "Order: openings, your evidence, the defense's evidence, closings, the judge's verdict.";
-            _briefHint.text = stage == Stage.Briefing
-                ? "Enter / click: START THE TRIAL     |     Esc: go back     |     C in the trial: see this again"
-                : "Press C, Enter, Esc, click or pull the trigger to close the case details";
+            if (XRButtons.InVR)
+                _briefHint.text = stage == Stage.Briefing
+                    ? "Trigger: START THE TRIAL     |     B: go back     |     A in the trial: see this again"
+                    : "Pull the trigger or press A to close the case details";
+            else
+                _briefHint.text = stage == Stage.Briefing
+                    ? "Enter / click: START THE TRIAL     |     Esc: go back     |     C in the trial: see this again"
+                    : "Press C, Enter, Esc, click or pull the trigger to close the case details";
         }
     }
 
@@ -255,6 +267,8 @@ public class CaseSelector : MonoBehaviour
     {
         var kb = Keyboard.current;
         var mouse = Mouse.current;
+        bool vr = XRButtons.InVR;
+        if (vr) _needsResume = false;      // in a headset there is no mouse to take back: never wait for a click
 
         // Esc released the mouse (Unity does that): the next click in the game takes control back.
         if (kb != null && kb.escapeKey.wasPressedThisFrame && (_stage == Stage.Playing || _stage == Stage.Reviewing)) _needsResume = true;
@@ -267,7 +281,9 @@ public class CaseSelector : MonoBehaviour
 
         if (_stage == Stage.Playing)
         {
-            if (kb != null && kb.cKey.wasPressedThisFrame && CurrentCase != null) EnterStage(Stage.Reviewing);
+            // C, or A on the right controller (the right MENU button on a Vive wand)
+            bool details = (kb != null && kb.cKey.wasPressedThisFrame) || XRButtons.Pressed(XRButtons.Right, "PrimaryButton", "MenuButton");
+            if (details && CurrentCase != null) EnterStage(Stage.Reviewing);
             return;
         }
 
@@ -276,7 +292,7 @@ public class CaseSelector : MonoBehaviour
 
         if (_stage == Stage.Choosing)
         {
-            if (mouse == null && !_captured) { _captured = true; _capturedAt = Time.unscaledTime - GateSeconds; }   // no mouse, nothing to lock
+            if ((mouse == null || vr) && !_captured) { _captured = true; _capturedAt = Time.unscaledTime - GateSeconds; }   // no mouse (or a headset): nothing to lock
             if (kb != null && kb.escapeKey.wasPressedThisFrame) _captured = false;                                   // Esc released the mouse
 
             if (!_captured)
@@ -319,7 +335,7 @@ public class CaseSelector : MonoBehaviour
         // Briefing or Reviewing
         bool confirm = click ||
                        (kb != null && (kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame || kb.spaceKey.wasPressedThisFrame));
-        bool back = kb != null && kb.escapeKey.wasPressedThisFrame;
+        bool back = (kb != null && kb.escapeKey.wasPressedThisFrame) || XRButtons.Pressed(XRButtons.Right, "SecondaryButton");   // Esc, or B
 
         if (_stage == Stage.Briefing)
         {
@@ -328,7 +344,7 @@ public class CaseSelector : MonoBehaviour
         }
         else
         {
-            bool toggle = kb != null && kb.cKey.wasPressedThisFrame;   // C again closes the details
+            bool toggle = (kb != null && kb.cKey.wasPressedThisFrame) || XRButtons.Pressed(XRButtons.Right, "PrimaryButton", "MenuButton");   // C or A again closes the details
             if (back || confirm || toggle) EnterStage(Stage.Playing);
         }
     }

@@ -105,6 +105,7 @@ public class CourtTranscript : MonoBehaviour
     // Optional trace of how the captions follow Susan's voice (for tuning). Written to CourtLogs/pacing.txt.
     [SerializeField] private bool logPacing = false;
     private float _nextPacingSample, _nextTrace, _lastTick;
+    private float _nextStickScroll;
     private float _capReachedAt = -1f;
 
     private void PLog(string s)
@@ -221,7 +222,9 @@ public class CourtTranscript : MonoBehaviour
         float t = Mathf.Clamp01((now - _bannerStart) / 0.35f);
         float scale = Mathf.Lerp(0.4f, 1f, 1f - (1f - t) * (1f - t));
         if (_bannerTitle != null) _bannerTitle.transform.localScale = Vector3.one * scale;
-        if (kb != null && (kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame) && now - _bannerStart > 1f)
+        bool close = (kb != null && (kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame)) ||
+                     XRButtons.PressedEither("TriggerButton");      // in a headset: pull either trigger
+        if (close && now - _bannerStart > 1f)
         {
             _bannerShown = false;
             if (_bannerCanvas != null) _bannerCanvas.gameObject.SetActive(false);
@@ -237,7 +240,7 @@ public class CourtTranscript : MonoBehaviour
         _bannerSub.text = win
             ? "The court found the defendant GUILTY. You proved the State's case!"
             : "The court found the defendant NOT GUILTY. The State did not prove its case.";
-        _bannerHint.text = "Press Enter to close";
+        _bannerHint.text = XRButtons.InVR ? "Pull the trigger to close" : "Press Enter to close";
         _bannerShown = true;
         _bannerStart = now;
         _bannerCanvas.gameObject.SetActive(true);
@@ -712,13 +715,8 @@ public class CourtTranscript : MonoBehaviour
 
         var kb = Keyboard.current;
         UpdateBanner(now, kb);
-        bool toggle = kb != null && kb.lKey.wasPressedThisFrame;
-        var left = XRController.leftHand;
-        if (left != null)
-        {
-            var y = left.TryGetChildControl<ButtonControl>("secondaryButton");
-            if (y != null && y.wasPressedThisFrame) toggle = true;
-        }
+        // L, or Y on the left controller (the left MENU button on a Vive wand, which has no Y)
+        bool toggle = (kb != null && kb.lKey.wasPressedThisFrame) || XRButtons.Pressed(XRButtons.Left, "SecondaryButton", "MenuButton");
         if (toggle) SetLogOpen(!_logOpen);
 
         if (_logOpen)
@@ -740,6 +738,13 @@ public class CourtTranscript : MonoBehaviour
                 if (wheel > 0.1f) _scroll++;
                 else if (wheel < -0.1f) _scroll--;
             }
+            // In a headset: push the right thumbstick (or Vive trackpad) up or down to scroll, one line every 0.2 s.
+            float stickY = XRButtons.Stick(XRButtons.Right).y;
+            if (Mathf.Abs(stickY) > 0.6f)
+            {
+                if (now >= _nextStickScroll) { _scroll += stickY > 0f ? 1 : -1; _nextStickScroll = now + 0.2f; }
+            }
+            else _nextStickScroll = 0f;
             _scroll = Mathf.Clamp(_scroll, 0, Mathf.Max(0, _log.Count - 1));
             if (_scroll != before) _logDirty = true;
         }
@@ -1061,7 +1066,9 @@ public class CourtTranscript : MonoBehaviour
         _logBody.text = sb.ToString();
 
         string where = string.IsNullOrEmpty(LogPath) ? "" : "Saved to: " + LogPath + "\n";
-        _logHint.text = where + "L: close   |   Up / Down / PageUp / PageDown / mouse wheel: scroll   |   End: newest   |   " +
+        _logHint.text = where + (XRButtons.InVR
+                            ? "Y (left controller): close   |   right thumbstick up / down: scroll   |   "
+                            : "L: close   |   Up / Down / PageUp / PageDown / mouse wheel: scroll   |   End: newest   |   ") +
                         (_log.Count == 0 ? "0 lines" : (start + 1) + "-" + end + " of " + _log.Count);
     }
 }
