@@ -1,0 +1,47 @@
+# Unity generated folders
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Bb]uild/
+/[Bb]uilds/
+/[Ll]ogs/
+/[Uu]ser[Ss]ettings/
+/[Mm]emoryCaptures/
+/[Rr]ecordings/
+/cache/
+
+# IDE / project files Unity regenerates
+.vs/
+.vscode/
+.idea/
+*.csproj
+*.sln
+*.suo
+*.user
+*.userprefs
+*.pidb
+*.booproj
+*.svd
+*.pdb
+*.mdb
+*.opendb
+*.VC.db
+*.pidb.meta
+*.pdb.meta
+*.mdb.meta
+
+# Crash reports, builds
+sysinfo.txt
+*.apk
+*.aab
+*.unitypackage
+crashlytics-build.properties
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# SECRETS: the Convai API key lives here. Never commit it.
+# To run the project, create it in Unity (Convai > Setup) with your own key.
+/Assets/Resources/ConvaiSettings.asset
+/Assets/Resources/ConvaiSettings.asset.meta
