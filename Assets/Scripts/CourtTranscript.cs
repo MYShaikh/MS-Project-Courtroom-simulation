@@ -172,6 +172,10 @@ public class CourtTranscript : MonoBehaviour
     // State, you, proved the case), LOSER (red) if she finds the defendant NOT GUILTY. Press Enter to close it.
 
     private enum Verdict { None, Guilty, NotGuilty, Contempt }   // Contempt: the judge ended the trial over your conduct (you lose)
+
+    // A trial has started and has not ended yet (no verdict, no contempt).
+    public bool TrialInProgress => _active && _verdict == Verdict.None;
+    public int TrialNumber { get; private set; }               // goes up by one each time a trial starts
     private Verdict _verdict = Verdict.None;
     private float _verdictShowAt = -1f;
     private bool _bannerShown;
@@ -346,6 +350,7 @@ public class CourtTranscript : MonoBehaviour
         _trialStart = Time.unscaledTime;
         _startedAt = DateTime.Now;
         _active = true;
+        TrialNumber++;
 
         try
         {

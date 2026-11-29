@@ -89,6 +89,8 @@ public class JudgeDirector : MonoBehaviour
         "DECORUM RULE: If the prosecutor insults or mocks anyone in the courtroom (the court, the defendant, defense counsel or a " +
         "witness), makes remarks about someone's looks, or uses profanity, you MUST respond to it (never reply SILENT to it). " +
         "Firm argument, objections and criticism of the evidence or of the other side's case are NOT disrespect. " +
+        "Disorderly physical conduct (walking up to the bench, to the defendant or to opposing counsel without permission) is " +
+        "also misconduct: respond to it sternly under this same rule. " +
         "Warnings already given to the prosecutor in this trial: " + _warnings + ". " +
         "If that number is 0, reprimand counsel and say the words 'this is your first warning'. " +
         "If it is 1, reprimand counsel and say the words 'this is your final warning; one more and you will be held in contempt'. " +
@@ -104,6 +106,26 @@ public class JudgeDirector : MonoBehaviour
 
     // True when the judge's words hold the prosecutor in contempt ("I will hold you in contempt" is only a threat and does not count).
     public static bool DeclaresContempt(string judgeText) => !string.IsNullOrEmpty(judgeText) && ContemptRx.IsMatch(judgeText);
+
+    // Called by CourtroomConductGuard when you walk right up to the judge's bench, the defendant or Susan. You have already been
+    // put back at the State's table; the judge now reacts at once (a warning, or contempt if you have had your warnings).
+    public void ReportDisorderlyConduct(string approached)
+    {
+        if (_heldInContempt) return;
+        string what = "The prosecutor just left the State's table and walked right up to " + approached +
+                      " without permission, which is disorderly physical conduct in the courtroom. The court officer has " +
+                      "returned the prosecutor to the State's table.";
+        Debug.Log("[JudgeDirector] Disorderly conduct: the prosecutor walked up to " + approached + ".");
+        _lines.Add("[COURTROOM EVENT, not spoken] " + what);
+        if (_firstLineTime < 0f) _firstLineTime = Time.time;
+        _mustAnswer = true;                  // the judge must react (no SILENT)
+        if (_prosecutor != null)
+        {
+            try { _prosecutor.SendDynamicInfo("[In the courtroom] " + what); }      // Susan knows, and can use it against you
+            catch (Exception ex) { Debug.LogWarning("[JudgeDirector] Could not inform Susan: " + ex.Message); }
+        }
+        TrySend();
+    }
 
     private void UpdateDecorum(string said)
     {

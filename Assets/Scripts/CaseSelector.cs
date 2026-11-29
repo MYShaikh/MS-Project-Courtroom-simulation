@@ -78,6 +78,7 @@ public class CaseSelector : MonoBehaviour
         InputSystem.settings.editorInputBehaviorInPlayMode = InputSettings.EditorInputBehaviorInPlayMode.AllDeviceInputAlwaysGoesToGameView;
 #endif
         if (GetComponent<VRRigSetup>() == null) gameObject.AddComponent<VRRigSetup>();   // floor + input logging in VR
+        if (GetComponent<CourtroomConductGuard>() == null) gameObject.AddComponent<CourtroomConductGuard>();   // too close to the judge / others
         _font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
         BuildUi();
     }
