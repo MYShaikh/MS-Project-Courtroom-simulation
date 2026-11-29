@@ -1,3 +1,5 @@
+using System.Collections;
+using Unity.XR.CoreUtils;
 using Convai.Modules.LipSync;
 using Convai.Runtime.Components;
 using UnityEngine;
@@ -59,20 +61,130 @@ public class SpeakerCamera : MonoBehaviour
                         (_audio != null && _audio.isPlaying);
         if (speaking) _lastSpeaking = Time.time;
         bool on = Time.time - _lastSpeaking < holdSeconds;
+        bool vr = UnityEngine.XR.XRSettings.isDeviceActive;
+        // In VR only the judge gets the close-up (a flat camera can never take over the headset's eyes, so the close-up is
+        // shown on a screen in the room instead, and you are turned to face her).
+        if (vr && !_isJudge) on = false;
 
+        Vector3 face = _head.position + Vector3.up * faceHeightAboveHead;
         if (on)
         {
-            Vector3 face = _head.position + Vector3.up * faceHeightAboveHead;
             Vector3 forward = transform.forward; forward.y = 0f; forward.Normalize();
             _cam.transform.position = face + forward * cameraDistance;
             _cam.transform.rotation = Quaternion.LookRotation(face - _cam.transform.position, Vector3.up);
         }
+
+        if (vr)
+        {
+            EnsureVrScreen();
+            if (_cam.targetTexture != _rt) _cam.targetTexture = _rt;
+            if (on && !_wasOn)
+            {
+                StartCoroutine(TurnPlayerTowards(face));     // look at her (once, when she starts speaking)
+                _placeScreenAt = Time.time + turnSeconds;      // then put the close-up screen beside her
+            }
+            if (on && _placeScreenAt > 0f && Time.time >= _placeScreenAt) { PlaceScreen(face); _placeScreenAt = 0f; }
+            if (_screen != null && _screen.activeSelf != (on && _placeScreenAt == 0f)) _screen.SetActive(on && _placeScreenAt == 0f);
+        }
+        else
+        {
+            if (_cam.targetTexture != null) _cam.targetTexture = null;
+            if (_screen != null && _screen.activeSelf) _screen.SetActive(false);
+        }
+        _wasOn = on;
 
         if (_cam.enabled != on)
         {
             _cam.enabled = on;
             Debug.Log("[SpeakerCamera] " + name + (on ? ": camera ON." : ": camera OFF."));
         }
+    }
+
+    // ---- VR: turn to the judge and show her face on a screen ------------------------------------------------------------
+
+    [SerializeField] private float turnSeconds = 0.35f;     // how long the turn towards her takes
+    [SerializeField] private float screenDistance = 1.4f;   // metres in front of you
+    [SerializeField] private float screenSideAngle = 30f;   // degrees to the right of her, so the screen never hides her
+    private bool _isJudge, _wasOn;
+    private float _placeScreenAt;
+    private RenderTexture _rt;
+    private GameObject _screen;
+
+    private void Start() { _isJudge = GetComponent<JudgeDirector>() != null; }
+
+    private IEnumerator TurnPlayerTowards(Vector3 target)
+    {
+        var origin = FindFirstObjectByType<XROrigin>();
+        if (origin == null || origin.Camera == null) yield break;
+        Vector3 look = origin.Camera.transform.forward; look.y = 0f;
+        Vector3 to = target - origin.Camera.transform.position; to.y = 0f;
+        float angle = Vector3.SignedAngle(look, to, Vector3.up);
+        if (Mathf.Abs(angle) < 12f) yield break;              // already looking at her
+        float done = 0f, t = 0f;
+        while (t < turnSeconds)
+        {
+            t += Time.deltaTime;
+            float want = angle * Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(t / turnSeconds));
+            origin.RotateAroundCameraUsingOriginUp(want - done);
+            done = want;
+            yield return null;
+        }
+    }
+
+    // The screen stays still in the room (it does not follow your head) until she stops speaking.
+    private void PlaceScreen(Vector3 face)
+    {
+        var origin = FindFirstObjectByType<XROrigin>();
+        Transform eye = origin != null && origin.Camera != null ? origin.Camera.transform : (Camera.main != null ? Camera.main.transform : null);
+        if (eye == null || _screen == null) return;
+        Vector3 to = face - eye.position; to.y = 0f;
+        if (to.sqrMagnitude < 0.01f) { to = eye.forward; to.y = 0f; }
+        Vector3 dir = Quaternion.AngleAxis(screenSideAngle, Vector3.up) * to.normalized;
+        Vector3 pos = eye.position + dir * screenDistance;
+        pos.y = eye.position.y - 0.05f;
+        _screen.transform.position = pos;
+        _screen.transform.rotation = Quaternion.LookRotation(pos - eye.position, Vector3.up);
+    }
+
+    private void EnsureVrScreen()
+    {
+        if (_screen != null) return;
+        _rt = new RenderTexture(768, 512, 24) { name = "SpeakerCloseUp" };
+        _screen = new GameObject("Close-up Screen (" + name + ")");
+        var canvas = _screen.AddComponent<Canvas>();
+        canvas.renderMode = RenderMode.WorldSpace;
+        var rt = _screen.GetComponent<RectTransform>();
+        rt.sizeDelta = new Vector2(640f, 470f);
+        rt.localScale = Vector3.one * 0.001f;                  // 0.64 m wide
+
+        var frame = new GameObject("Frame", typeof(RectTransform)).AddComponent<UnityEngine.UI.Image>();
+        frame.rectTransform.SetParent(_screen.transform, false);
+        frame.rectTransform.anchorMin = Vector2.zero; frame.rectTransform.anchorMax = Vector2.one;
+        frame.rectTransform.offsetMin = frame.rectTransform.offsetMax = Vector2.zero;
+        frame.color = new Color(0.05f, 0.05f, 0.07f, 0.95f);
+
+        var img = new GameObject("CloseUp", typeof(RectTransform)).AddComponent<UnityEngine.UI.RawImage>();
+        img.rectTransform.SetParent(_screen.transform, false);
+        img.rectTransform.anchorMin = Vector2.zero; img.rectTransform.anchorMax = Vector2.one;
+        img.rectTransform.offsetMin = new Vector2(10f, 50f); img.rectTransform.offsetMax = new Vector2(-10f, -10f);
+        img.texture = _rt;
+
+        var label = new GameObject("Label", typeof(RectTransform)).AddComponent<UnityEngine.UI.Text>();
+        label.rectTransform.SetParent(_screen.transform, false);
+        label.rectTransform.anchorMin = new Vector2(0f, 0f); label.rectTransform.anchorMax = new Vector2(1f, 0f);
+        label.rectTransform.pivot = new Vector2(0.5f, 0f);
+        label.rectTransform.sizeDelta = new Vector2(0f, 46f);
+        label.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        label.fontSize = 30; label.fontStyle = FontStyle.Bold; label.alignment = TextAnchor.MiddleCenter;
+        label.color = new Color(1f, 0.84f, 0.31f);
+        label.text = (_isJudge ? "JUDGE " : "") + name.ToUpperInvariant() + "  -  speaking";
+        _screen.SetActive(false);
+    }
+
+    private void OnDestroy()
+    {
+        if (_screen != null) Destroy(_screen);
+        if (_rt != null) { _rt.Release(); Destroy(_rt); }
     }
 
 #if UNITY_EDITOR

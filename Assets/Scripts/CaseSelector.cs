@@ -41,7 +41,13 @@ public class CaseSelector : MonoBehaviour
     private GameObject _choosingRoot, _briefRoot;
     private RectTransform[] _cardRects;
     private Image[] _cardImages;
-    private Text _briefTitle, _briefBody, _briefHint;
+    private Text _briefTitle, _briefHint;
+    private ScrollTextView _briefBody;
+    private const int BriefFontVR = 36, BriefFontDesktop = 28;   // was 12-24 (shrunk to fit), too small in a headset
+    private const float ScrollSpeed = 700f;                      // pixels per second with the thumbstick pushed fully
+    private Text[] _cardKeys;
+    private Text _menuHint;
+    private int _labelsFor = -1;      // 1 = labels show controller buttons (VR), 0 = keyboard / mouse
 
     private static readonly Color CardNormal = new Color(0.16f, 0.19f, 0.26f, 1f);
     private static readonly Color CardHover = new Color(0.27f, 0.34f, 0.50f, 1f);
@@ -64,6 +70,14 @@ public class CaseSelector : MonoBehaviour
 
     private void Awake()
     {
+        // VR input must keep working when the Unity window is not focused (with a headset on, SteamVR has the focus).
+        // Otherwise Unity switches the headset and controllers off: the view stops following your head and the buttons
+        // do nothing, while the mouse still works.
+        InputSystem.settings.backgroundBehavior = InputSettings.BackgroundBehavior.IgnoreFocus;
+#if UNITY_EDITOR
+        InputSystem.settings.editorInputBehaviorInPlayMode = InputSettings.EditorInputBehaviorInPlayMode.AllDeviceInputAlwaysGoesToGameView;
+#endif
+        if (GetComponent<VRRigSetup>() == null) gameObject.AddComponent<VRRigSetup>();   // floor + input logging in VR
         _font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
         BuildUi();
     }
@@ -76,12 +90,7 @@ public class CaseSelector : MonoBehaviour
         _sim = FindFirstObjectByType<XRDeviceSimulator>();
         if (_sim != null) _sim.toggleCursorLockAction = null;
 
-        // With a real headset (SteamVR, Quest Link...) the simulator's fake controllers would fight the real ones: switch it off.
-        if (_sim != null && XRButtons.InVR)
-        {
-            _sim.gameObject.SetActive(false);
-            Debug.Log("[CaseSelector] A real VR headset is active: the XR Device Simulator was switched off.");
-        }
+        DisableSimulatorIfHeadset();
 
         _judge = FindFirstObjectByType<JudgeDirector>();
         _prosecutor = FindProsecutor();
@@ -121,17 +130,18 @@ public class CaseSelector : MonoBehaviour
         if (stage == Stage.Briefing || stage == Stage.Reviewing)
         {
             _briefTitle.text = CurrentCase.Title.ToUpperInvariant();
-            _briefBody.text = CurrentCase.ProsecutionBrief +
+            _briefBody.Text.fontSize = XRButtons.InVR ? BriefFontVR : BriefFontDesktop;
+            _briefBody.SetText(CurrentCase.ProsecutionBrief +
                 "\n\nHOW THE TRIAL WORKS: there are no live witnesses. State what each witness would say, then say the State rests. " +
-                "Order: openings, your evidence, the defense's evidence, closings, the judge's verdict.";
+                "Order: openings, your evidence, the defense's evidence, closings, the judge's verdict.", scrollToTop: true);
             if (XRButtons.InVR)
                 _briefHint.text = stage == Stage.Briefing
-                    ? "Trigger: START THE TRIAL     |     B: go back     |     A in the trial: see this again"
-                    : "Pull the trigger or press A to close the case details";
+                    ? "Thumbstick: scroll   |   Trigger: START THE TRIAL   |   B: go back   |   A in the trial: see this again"
+                    : "Thumbstick: scroll   |   Trigger or A: close the case details";
             else
                 _briefHint.text = stage == Stage.Briefing
-                    ? "Enter / click: START THE TRIAL     |     Esc: go back     |     C in the trial: see this again"
-                    : "Press C, Enter, Esc, click or pull the trigger to close the case details";
+                    ? "Mouse wheel / arrows: scroll   |   Enter / click: START THE TRIAL   |   Esc: go back   |   C in the trial: see this again"
+                    : "Mouse wheel / arrows: scroll   |   C, Enter, Esc or click: close the case details";
         }
     }
 
@@ -229,6 +239,54 @@ public class CaseSelector : MonoBehaviour
     private Canvas _resumeCanvas;
     private XRDeviceSimulator _sim;
 
+    private void ScrollBrief(Keyboard kb, Mouse mouse)
+    {
+        if (_briefBody == null) return;
+        float stick = XRButtons.Stick(XRButtons.Hand.Right).y;
+        if (Mathf.Abs(stick) < 0.2f) stick = XRButtons.Stick(XRButtons.Hand.Left).y;
+        if (Mathf.Abs(stick) > 0.2f) _briefBody.ScrollBy(-stick * ScrollSpeed * Time.unscaledDeltaTime);   // push up = read earlier text
+        if (mouse != null)
+        {
+            float wheel = mouse.scroll.ReadValue().y;
+            if (Mathf.Abs(wheel) > 0.1f) _briefBody.ScrollBy(-Mathf.Sign(wheel) * 80f);
+        }
+        if (kb != null)
+        {
+            if (kb.upArrowKey.isPressed) _briefBody.ScrollBy(-ScrollSpeed * Time.unscaledDeltaTime);
+            if (kb.downArrowKey.isPressed) _briefBody.ScrollBy(ScrollSpeed * Time.unscaledDeltaTime);
+            if (kb.pageUpKey.wasPressedThisFrame) _briefBody.ScrollBy(-_briefBody.ViewHeight * 0.9f);
+            if (kb.pageDownKey.wasPressedThisFrame) _briefBody.ScrollBy(_briefBody.ViewHeight * 0.9f);
+            if (kb.homeKey.wasPressedThisFrame) _briefBody.ScrollToTop();
+            if (kb.endKey.wasPressedThisFrame) _briefBody.ScrollToBottom();
+        }
+    }
+
+    // The menu and brief tell you the buttons of what you are using: controller buttons in a headset, keys otherwise.
+    // (VR starts a moment after the menu is built, so this switches the wording over as soon as the headset is active.)
+    private void UpdateLabels(bool vr)
+    {
+        int want = vr ? 1 : 0;
+        if (want == _labelsFor) return;
+        _labelsFor = want;
+        if (_cardKeys != null)
+            for (int i = 0; i < _cardKeys.Length; i++)
+                if (_cardKeys[i] != null) _cardKeys[i].text = vr ? "POINT + TRIGGER" : "[ " + (i + 1) + " ]";
+        if (_menuHint != null)
+            _menuHint.text = vr ? "Point a controller at a case and pull the TRIGGER to choose it"
+                                : "Press 1, 2 or 3 to choose   |   or point a controller at a case and pull the trigger";
+        if (_stage == Stage.Briefing || _stage == Stage.Reviewing) EnterStage(_stage);   // refresh the brief's hint line
+    }
+
+    // With a real headset (SteamVR, Quest Link...) the XR Device Simulator must be off: its fake head follows the mouse and
+    // its fake controllers take the place of the real ones, so head turning and the A / B / trigger buttons would not work.
+    private void DisableSimulatorIfHeadset()
+    {
+        if (_sim == null || !XRButtons.InVR || !_sim.gameObject.activeSelf) return;
+        _sim.gameObject.SetActive(false);
+        if (Keyboard.current != null) InputSystem.ResetDevice(Keyboard.current);
+        Debug.Log("[CaseSelector] A real VR headset is active: the XR Device Simulator was switched off.");
+    }
+
     private void ApplyCursor()
     {
         Cursor.lockState = CursorLockMode.Locked;
@@ -268,6 +326,8 @@ public class CaseSelector : MonoBehaviour
         var kb = Keyboard.current;
         var mouse = Mouse.current;
         bool vr = XRButtons.InVR;
+        if (vr) DisableSimulatorIfHeadset();   // VR often starts a moment AFTER Start(), so check every frame
+        UpdateLabels(vr);
         if (vr) _needsResume = false;      // in a headset there is no mouse to take back: never wait for a click
 
         // Esc released the mouse (Unity does that): the next click in the game takes control back.
@@ -332,7 +392,8 @@ public class CaseSelector : MonoBehaviour
             return;
         }
 
-        // Briefing or Reviewing
+        // Briefing or Reviewing: scroll the brief (right or left thumbstick, mouse wheel, arrow keys, Page Up / Down)
+        ScrollBrief(kb, mouse);
         bool confirm = click ||
                        (kb != null && (kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame || kb.spaceKey.wasPressedThisFrame));
         bool back = (kb != null && kb.escapeKey.wasPressedThisFrame) || XRButtons.Pressed(XRButtons.Right, "SecondaryButton");   // Esc, or B
@@ -368,21 +429,22 @@ public class CaseSelector : MonoBehaviour
             if (mouse.leftButton.wasPressedThisFrame) click = true;       // (still starts the trial from the briefing)
         }
 
-        TryController(XRController.leftHand, "Left Controller", ref hover, ref click);
-        TryController(XRController.rightHand, "Right Controller", ref hover, ref click);
+        if (!XRButtons.InVR) return;
+        TryController(XRButtons.Hand.Left, "Left Controller", ref hover, ref click);
+        TryController(XRButtons.Hand.Right, "Right Controller", ref hover, ref click);
     }
 
-    private void TryController(XRController device, string objectName, ref int hover, ref bool click)
+    // The controller's ray picks the card it points at; the TRIGGER chooses it. (Works whichever Unity input path the
+    // headset uses: see XRButtons.)
+    private void TryController(XRButtons.Hand hand, string objectName, ref int hover, ref bool click)
     {
-        if (device == null) return;
         var t = FindController(objectName);
         if (t != null)
         {
             int h = CardUnderRay(new Ray(t.position, t.forward));
             if (h >= 0) hover = h;
         }
-        var trigger = device.TryGetChildControl<ButtonControl>("triggerPressed");
-        if (trigger != null && trigger.wasPressedThisFrame) click = true;
+        if (XRButtons.Pressed(hand, "TriggerButton")) click = true;
     }
 
     private Transform _left, _right;
@@ -391,10 +453,16 @@ public class CaseSelector : MonoBehaviour
         bool left = name.StartsWith("Left");
         if (left && _left != null) return _left;
         if (!left && _right != null) return _right;
-        var go = GameObject.Find(name);
-        if (go == null) return null;
-        if (left) _left = go.transform; else _right = go.transform;
-        return go.transform;
+        // Look inside the VR rig (GameObject.Find did not find the controllers in this scene).
+        Transform found = null;
+        var origin = FindFirstObjectByType<Unity.XR.CoreUtils.XROrigin>();
+        if (origin != null)
+            foreach (var t in origin.GetComponentsInChildren<Transform>(true))
+                if (t.name == name) { found = t; break; }
+        if (found == null) { var go = GameObject.Find(name); if (go != null) found = go.transform; }
+        if (found == null) return null;
+        if (left) _left = found; else _right = found;
+        return found;
     }
 
     private int CardUnderRay(Ray ray)
@@ -508,6 +576,7 @@ public class CaseSelector : MonoBehaviour
         int n = CourtCases.All.Count;
         _cardRects = new RectTransform[n];
         _cardImages = new Image[n];
+        _cardKeys = new Text[n];
         float cardW = 340f, cardH = 470f, gap = 30f;
         float startX = -((n - 1) * (cardW + gap)) / 2f;
         for (int i = 0; i < n; i++)
@@ -520,7 +589,7 @@ public class CaseSelector : MonoBehaviour
             _cardRects[i] = rect;
             _cardImages[i] = img;
 
-            NewText(rect, "Key", "[ " + (i + 1) + " ]", 34, FontStyle.Bold, TextAnchor.MiddleCenter,
+            _cardKeys[i] = NewText(rect, "Key", "[ " + (i + 1) + " ]", 34, FontStyle.Bold, TextAnchor.MiddleCenter,
                     new Color(0.88f, 0.69f, 0.36f), new Vector2(cardW - 30f, 50f), new Vector2(0f, cardH / 2f - 40f));
             NewText(rect, "Name", c.Title, 38, FontStyle.Bold, TextAnchor.MiddleCenter, Color.white,
                     new Vector2(cardW - 40f, 90f), new Vector2(0f, cardH / 2f - 115f));
@@ -532,7 +601,7 @@ public class CaseSelector : MonoBehaviour
             teaser.resizeTextMinSize = 16;
             teaser.resizeTextMaxSize = 28;
         }
-        NewText(_choosingRoot.transform, "Hint", "Press 1, 2 or 3 to choose   |   or point a controller at a case and pull the trigger",
+        _menuHint = NewText(_choosingRoot.transform, "Hint", "Press 1, 2 or 3 to choose   |   or point a controller at a case and pull the trigger",
                 24, FontStyle.Normal, TextAnchor.MiddleCenter, new Color(0.7f, 0.75f, 0.85f),
                 new Vector2(W - 80f, 40f), new Vector2(0f, -H / 2f + 40f));
 
@@ -545,13 +614,11 @@ public class CaseSelector : MonoBehaviour
         _briefTitle = NewText(_briefRoot.transform, "Title", "", 46, FontStyle.Bold, TextAnchor.MiddleCenter, Color.white,
                               new Vector2(W - 80f, 70f), new Vector2(0f, H / 2f - 50f));
         // The hint sits under the title (not at the bottom) so the controller models never cover it.
-        _briefHint = NewText(_briefRoot.transform, "Hint", "", 22, FontStyle.Bold, TextAnchor.MiddleCenter,
+        _briefHint = NewText(_briefRoot.transform, "Hint", "", 24, FontStyle.Bold, TextAnchor.MiddleCenter,
                              new Color(0.88f, 0.69f, 0.36f), new Vector2(W - 80f, 40f), new Vector2(0f, H / 2f - 105f));
-        _briefBody = NewText(_briefRoot.transform, "Body", "", 24, FontStyle.Normal, TextAnchor.UpperLeft,
-                             new Color(0.9f, 0.92f, 0.96f), new Vector2(W - 120f, H - 190f), new Vector2(0f, -55f));
-        _briefBody.resizeTextForBestFit = true;
-        _briefBody.resizeTextMinSize = 12;
-        _briefBody.resizeTextMaxSize = 24;
+        // The brief keeps a large, readable size and scrolls (thumbstick, mouse wheel, arrow keys) instead of shrinking.
+        _briefBody = ScrollTextView.Create(_briefRoot.transform, "Body", _font, BriefFontDesktop, new Color(0.9f, 0.92f, 0.96f),
+                                           new Vector2(W - 100f, H - 170f), new Vector2(0f, -65f));
     }
 
     private RectTransform NewRect(string name, Transform parent, Vector2 size, Vector2 pos)

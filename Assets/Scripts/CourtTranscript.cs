@@ -30,7 +30,6 @@ public class CourtTranscript : MonoBehaviour
     [SerializeField] private int captionMaxChars = 230;     // the live line of your own speech shows its latest words
     [SerializeField] private int captionPageChars = 170;    // a long answer is shown one page (about two lines) at a time
     [SerializeField] private float mergeWindow = 3f;        // pieces from the same speaker within this time become one line
-    [SerializeField] private int logLinesPerPage = 14;
     [SerializeField] private bool captionsOn = true;
 
     private const string ColProsecutor = "#6EC1FF";
@@ -85,9 +84,9 @@ public class CourtTranscript : MonoBehaviour
     private Text _capText;
     private string _capShown = "\u0001";
     private Canvas _logCanvas;
-    private Text _logTitle, _logBody, _logHint;
+    private Text _logTitle, _logHint;
+    private ScrollTextView _logScroll;
     private bool _logOpen, _logDirty;
-    private int _scroll;
     private float _nextRefresh;
 
     // Susan's voice (measured from her speaker) drives her captions
@@ -105,7 +104,6 @@ public class CourtTranscript : MonoBehaviour
     // Optional trace of how the captions follow Susan's voice (for tuning). Written to CourtLogs/pacing.txt.
     [SerializeField] private bool logPacing = false;
     private float _nextPacingSample, _nextTrace, _lastTick;
-    private float _nextStickScroll;
     private float _capReachedAt = -1f;
 
     private void PLog(string s)
@@ -328,7 +326,6 @@ public class CourtTranscript : MonoBehaviour
         FlushAndSave();
         _log.Clear();
         _open = null;
-        _scroll = 0;
         _liveText = "";
         _title = caseTitle ?? "";
         _verdict = Verdict.None;
@@ -719,34 +716,29 @@ public class CourtTranscript : MonoBehaviour
         bool toggle = (kb != null && kb.lKey.wasPressedThisFrame) || XRButtons.Pressed(XRButtons.Left, "SecondaryButton", "MenuButton");
         if (toggle) SetLogOpen(!_logOpen);
 
-        if (_logOpen)
+        if (_logOpen && _logScroll != null)
         {
-            int before = _scroll;
+            // Smooth scrolling: thumbstick (either hand) in a headset, mouse wheel / arrow keys on a PC.
+            const float speed = 800f;                                    // pixels per second
+            float dt = Time.unscaledDeltaTime;
+            float stickY = XRButtons.Stick(XRButtons.Right).y;
+            if (Mathf.Abs(stickY) < 0.2f) stickY = XRButtons.Stick(XRButtons.Left).y;
+            if (Mathf.Abs(stickY) > 0.2f) _logScroll.ScrollBy(-stickY * speed * dt);   // push up = earlier lines
             if (kb != null)
             {
-                if (kb.upArrowKey.wasPressedThisFrame) _scroll++;
-                if (kb.downArrowKey.wasPressedThisFrame) _scroll--;
-                if (kb.pageUpKey.wasPressedThisFrame) _scroll += logLinesPerPage;
-                if (kb.pageDownKey.wasPressedThisFrame) _scroll -= logLinesPerPage;
-                if (kb.homeKey.wasPressedThisFrame) _scroll = int.MaxValue / 2;
-                if (kb.endKey.wasPressedThisFrame) _scroll = 0;
+                if (kb.upArrowKey.isPressed) _logScroll.ScrollBy(-speed * dt);
+                if (kb.downArrowKey.isPressed) _logScroll.ScrollBy(speed * dt);
+                if (kb.pageUpKey.wasPressedThisFrame) _logScroll.ScrollBy(-_logScroll.ViewHeight * 0.9f);
+                if (kb.pageDownKey.wasPressedThisFrame) _logScroll.ScrollBy(_logScroll.ViewHeight * 0.9f);
+                if (kb.homeKey.wasPressedThisFrame) _logScroll.ScrollToTop();
+                if (kb.endKey.wasPressedThisFrame) _logScroll.ScrollToBottom();
             }
             var mouse = Mouse.current;
             if (mouse != null)
             {
                 float wheel = mouse.scroll.ReadValue().y;
-                if (wheel > 0.1f) _scroll++;
-                else if (wheel < -0.1f) _scroll--;
+                if (Mathf.Abs(wheel) > 0.1f) _logScroll.ScrollBy(-Mathf.Sign(wheel) * 90f);
             }
-            // In a headset: push the right thumbstick (or Vive trackpad) up or down to scroll, one line every 0.2 s.
-            float stickY = XRButtons.Stick(XRButtons.Right).y;
-            if (Mathf.Abs(stickY) > 0.6f)
-            {
-                if (now >= _nextStickScroll) { _scroll += stickY > 0f ? 1 : -1; _nextStickScroll = now + 0.2f; }
-            }
-            else _nextStickScroll = 0f;
-            _scroll = Mathf.Clamp(_scroll, 0, Mathf.Max(0, _log.Count - 1));
-            if (_scroll != before) _logDirty = true;
         }
 
         if (_open != null && now - _open.LastAdded > mergeWindow) CloseOpen();
@@ -952,11 +944,11 @@ public class CourtTranscript : MonoBehaviour
         if (open)
         {
             EnsureLogUi();
-            _scroll = 0;
             _logCanvas.gameObject.SetActive(true);
             if (_vr) PlaceLogInFront();
             _logDirty = true;
             RefreshLog();
+            _logScroll.ScrollToBottom();          // open at the newest lines; scroll up to read earlier ones
         }
         else if (_logCanvas != null) _logCanvas.gameObject.SetActive(false);
     }
@@ -1014,12 +1006,10 @@ public class CourtTranscript : MonoBehaviour
         bg.raycastTarget = false;
 
         _logTitle = MakeText(panel, "Title", 40, FontStyle.Bold, TextAnchor.MiddleCenter, new Vector2(W - 60f, 70f), new Vector2(0f, H / 2f - 45f));
-        _logHint = MakeText(panel, "Hint", 22, FontStyle.Normal, TextAnchor.MiddleCenter, new Vector2(W - 60f, 60f), new Vector2(0f, -H / 2f + 40f));
-        _logBody = MakeText(panel, "Body", 28, FontStyle.Normal, TextAnchor.UpperLeft, new Vector2(W - 80f, H - 200f), new Vector2(0f, -8f));
-        _logBody.resizeTextForBestFit = true;
-        _logBody.resizeTextMinSize = 14;
-        _logBody.resizeTextMaxSize = 28;
-        _logBody.verticalOverflow = VerticalWrapMode.Truncate;
+        _logHint = MakeText(panel, "Hint", _vr ? 26 : 22, FontStyle.Normal, TextAnchor.MiddleCenter, new Vector2(W - 60f, 60f), new Vector2(0f, -H / 2f + 40f));
+        // The whole conversation in one big, readable text that scrolls (it used to shrink a page of lines to fit).
+        _logScroll = ScrollTextView.Create(panel, "Body", _font, _vr ? 38 : 30, new Color(0.92f, 0.94f, 0.97f),
+                                           new Vector2(W - 80f, H - 190f), new Vector2(0f, -5f));
         _logTitle.color = Color.white;
         _logHint.color = new Color(0.7f, 0.75f, 0.85f);
     }
@@ -1052,23 +1042,22 @@ public class CourtTranscript : MonoBehaviour
         if (_logCanvas == null) return;
 
         _logTitle.text = "COURT LOG  -  " + _title.ToUpperInvariant();
-        int end = _log.Count - _scroll;
-        int start = Mathf.Max(0, end - logLinesPerPage);
 
+        // The whole conversation; the view scrolls. If you are reading the newest lines, new ones keep coming into view.
         var sb = new StringBuilder();
         if (_log.Count == 0) sb.Append("<i>Nothing has been said yet.</i>");
-        for (int i = start; i < end; i++)
+        for (int i = 0; i < _log.Count; i++)
         {
             var e = _log[i];
             sb.Append("<color=#8A93A6>[").Append(Stamp(e.Time)).Append("]</color> ")
               .Append(NameTag(e.Who)).Append(e.Text).Append("\n\n");
         }
-        _logBody.text = sb.ToString();
+        _logScroll.SetText(sb.ToString(), keepBottom: true);
 
         string where = string.IsNullOrEmpty(LogPath) ? "" : "Saved to: " + LogPath + "\n";
         _logHint.text = where + (XRButtons.InVR
-                            ? "Y (left controller): close   |   right thumbstick up / down: scroll   |   "
-                            : "L: close   |   Up / Down / PageUp / PageDown / mouse wheel: scroll   |   End: newest   |   ") +
-                        (_log.Count == 0 ? "0 lines" : (start + 1) + "-" + end + " of " + _log.Count);
+                            ? "Y (left controller): close   |   thumbstick up / down: scroll   |   "
+                            : "L: close   |   mouse wheel / Up / Down / PageUp / PageDown: scroll   |   Home: start   End: newest   |   ") +
+                        _log.Count + (_log.Count == 1 ? " line" : " lines");
     }
 }
