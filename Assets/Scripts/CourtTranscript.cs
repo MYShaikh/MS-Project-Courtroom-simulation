@@ -171,7 +171,7 @@ public class CourtTranscript : MonoBehaviour
     // When the judge announces her verdict, a huge banner appears: WINNER (green) if she finds the defendant GUILTY (the
     // State, you, proved the case), LOSER (red) if she finds the defendant NOT GUILTY. Press Enter to close it.
 
-    private enum Verdict { None, Guilty, NotGuilty }
+    private enum Verdict { None, Guilty, NotGuilty, Contempt }   // Contempt: the judge ended the trial over your conduct (you lose)
     private Verdict _verdict = Verdict.None;
     private float _verdictShowAt = -1f;
     private bool _bannerShown;
@@ -202,6 +202,13 @@ public class CourtTranscript : MonoBehaviour
     private void CheckVerdict(string judgeText, float clipSeconds)
     {
         if (_verdict != Verdict.None) return;
+        if (JudgeDirector.DeclaresContempt(judgeText))
+        {
+            _verdict = Verdict.Contempt;
+            _verdictShowAt = Time.unscaledTime + Mathf.Max(1f, clipSeconds) + 0.6f;
+            Debug.Log("[CourtTranscript] Held in contempt of court - the trial is over, you lose.");
+            return;
+        }
         int v = ParseVerdict(judgeText);
         if (v == 0) return;
         _verdict = v > 0 ? Verdict.Guilty : Verdict.NotGuilty;
@@ -233,11 +240,15 @@ public class CourtTranscript : MonoBehaviour
     {
         EnsureBannerUi();
         bool win = _verdict == Verdict.Guilty;
-        _bannerTitle.text = win ? "WINNER" : "LOSER";
+        bool contempt = _verdict == Verdict.Contempt;
+        _bannerTitle.text = win ? "WINNER" : contempt ? "CONTEMPT" : "LOSER";
+        _bannerTitle.fontSize = contempt ? 220 : 330;
         _bannerTitle.color = win ? new Color(0.20f, 0.90f, 0.40f) : new Color(0.95f, 0.15f, 0.15f);
         _bannerSub.text = win
             ? "The court found the defendant GUILTY. You proved the State's case!"
-            : "The court found the defendant NOT GUILTY. The State did not prove its case.";
+            : contempt
+                ? "Judge Samantha held you in contempt of court for disrespect. The trial is over - you lose."
+                : "The court found the defendant NOT GUILTY. The State did not prove its case.";
         _bannerHint.text = XRButtons.InVR ? "Pull the trigger to close" : "Press Enter to close";
         _bannerShown = true;
         _bannerStart = now;
@@ -696,7 +707,9 @@ public class CourtTranscript : MonoBehaviour
                 sb.AppendLine(new string('-', 70));
                 sb.AppendLine(_verdict == Verdict.Guilty
                     ? "VERDICT: GUILTY - the State proved its case. You WON."
-                    : "VERDICT: NOT GUILTY - the State did not prove its case. You LOST.");
+                    : _verdict == Verdict.Contempt
+                        ? "HELD IN CONTEMPT OF COURT - the judge ended the trial over your conduct. You LOST."
+                        : "VERDICT: NOT GUILTY - the State did not prove its case. You LOST.");
             }
             File.WriteAllText(LogPath, sb.ToString());
         }

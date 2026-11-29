@@ -76,6 +76,47 @@ public class JudgeDirector : MonoBehaviour
     [SerializeField] private float suppressSeconds = 10f;      // how long Susan is kept quiet after you speak to the judge
     [SerializeField] private float judgeFloorSeconds = 25f;    // after the judge spoke, a line with no name is taken as your answer to her
 
+    // ---- Decorum: warnings, then contempt of court ----------------------------------------------------------------------
+    // If you insult or mock anyone in court, the judge warns you: a first warning, then a final warning. The third time she
+    // holds you in contempt of court, the trial ends at once and you lose. The warnings are counted here (from what she says),
+    // so the count never gets lost, and she is told the count every time she is asked.
+    private int _warnings;
+    private bool _heldInContempt;
+    public bool HeldInContempt => _heldInContempt;
+    public int Warnings => _warnings;
+
+    private string DecorumRule() =>
+        "DECORUM RULE: If the prosecutor insults or mocks anyone in the courtroom (the court, the defendant, defense counsel or a " +
+        "witness), makes remarks about someone's looks, or uses profanity, you MUST respond to it (never reply SILENT to it). " +
+        "Firm argument, objections and criticism of the evidence or of the other side's case are NOT disrespect. " +
+        "Warnings already given to the prosecutor in this trial: " + _warnings + ". " +
+        "If that number is 0, reprimand counsel and say the words 'this is your first warning'. " +
+        "If it is 1, reprimand counsel and say the words 'this is your final warning; one more and you will be held in contempt'. " +
+        "If it is 2 or more, say exactly: 'I hold the State's counsel in contempt of court. This trial is over.' and nothing else.";
+
+    private static readonly Regex ContemptRx = new Regex(
+        @"\b(?:i|the\s+court|this\s+court)\s+(?:(?:now|hereby|therefore)\s+)*(?:hold|holds|find|finds)\s+" +
+        @"(?:you|counsel|the\s+state(?:'|’)?s\s+counsel|counsel\s+for\s+the\s+state|the\s+prosecutor)\b[^.?!]{0,40}?\bin\s+contempt\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex FinalWarningRx = new Regex(@"\b(?:final|last)\s+warning\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex FirstWarningRx = new Regex(@"\b(?:first|formal)\s+warning\b|\b(?:this|that)\s+is\s+(?:your|a)\s+warning\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    // True when the judge's words hold the prosecutor in contempt ("I will hold you in contempt" is only a threat and does not count).
+    public static bool DeclaresContempt(string judgeText) => !string.IsNullOrEmpty(judgeText) && ContemptRx.IsMatch(judgeText);
+
+    private void UpdateDecorum(string said)
+    {
+        if (DeclaresContempt(said))
+        {
+            _heldInContempt = true;
+            _lines.Clear();
+            Debug.Log("[JudgeDirector] The prosecutor has been held in CONTEMPT of court. The trial is over.");
+        }
+        else if (FinalWarningRx.IsMatch(said)) { _warnings = Mathf.Max(_warnings, 2); Debug.Log("[JudgeDirector] Final warning given to the prosecutor."); }
+        else if (FirstWarningRx.IsMatch(said)) { _warnings = Mathf.Max(_warnings, 1); Debug.Log("[JudgeDirector] First warning given to the prosecutor."); }
+    }
+
     private const string Url = "https://api.convai.com/character/getResponse";
 
     private ConvaiCharacter _self;
@@ -225,6 +266,8 @@ public class JudgeDirector : MonoBehaviour
     public void SetCaseFile(string caseFile)
     {
         _caseFile = (caseFile ?? "").Trim();
+        _warnings = 0;                       // a new trial: no warnings yet
+        _heldInContempt = false;
         Debug.Log("[JudgeDirector] Case file set for the judge (" + _caseFile.Length + " characters).");
     }
 
@@ -569,6 +612,7 @@ public class JudgeDirector : MonoBehaviour
 
     private void TrySend()
     {
+        if (_heldInContempt) { _lines.Clear(); return; }      // the trial is over
         if (_inFlight || _lines.Count == 0 || _pendingClip != null || _judgeSpeaking) return;
         string transcript = string.Join("\n", _lines);
         _lines.Clear();
@@ -602,7 +646,7 @@ public class JudgeDirector : MonoBehaviour
 
         var form = new WWWForm();
         string caseBlock = _caseFile.Length > 0 ? "[CASE FILE FOR THE CASE BEFORE YOU]\n" + _caseFile + "\n\n" : "";
-        form.AddField("userText", caseBlock + "[" + (mustAnswer ? addressedInstructionsV5 : courtroomInstructionsV5) + "]\n" + transcript);
+        form.AddField("userText", caseBlock + "[" + (mustAnswer ? addressedInstructionsV5 : courtroomInstructionsV5) + " " + DecorumRule() + "]\n" + transcript);
         form.AddField("charID", characterId);
         form.AddField("sessionID", _sessionId);
         form.AddField("voiceResponse", "True");
@@ -635,6 +679,7 @@ public class JudgeDirector : MonoBehaviour
                 }
                 else
                 {
+                    UpdateDecorum(said);
                     AudioClip clip = null;
                     if (!string.IsNullOrEmpty(reply.audio))
                     {
